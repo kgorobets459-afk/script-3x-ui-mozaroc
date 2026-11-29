@@ -527,14 +527,24 @@ shor=($(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(ope
 UPDATE_XUIDB(){
 if [[ -f $XUIDB ]]; then
         x-ui stop
-        output=$(/usr/local/x-ui/bin/xray-linux-amd64 x25519)
+        local xray_arch xray_bin
+        xray_arch=$(arch)
+        if [[ "$xray_arch" == "armv5" || "$xray_arch" == "armv6" || "$xray_arch" == "armv7" ]]; then
+            if [[ -x /usr/local/x-ui/bin/xray-linux-arm32 ]]; then
+                xray_arch="arm32"
+            else
+                xray_arch="arm"
+            fi
+        fi
+        xray_bin="/usr/local/x-ui/bin/xray-linux-${xray_arch}"
+        output=$("$xray_bin" x25519)
 
-        private_key=$(echo "$output" | grep "^PrivateKey:" | awk '{print $2}')
-        public_key=$(echo "$output" | grep "^Password:" | awk '{print $2}')
+        private_key=$(echo "$output" | grep -iE "^Private[[:space:]]*key:" | head -n1 | awk '{print $NF}')
+        public_key=$(echo "$output" | grep -iE "^(Password|Public)" | head -n1 | awk '{print $NF}')
 
-        client_id=$(/usr/local/x-ui/bin/xray-linux-amd64 uuid)
-        client_id2=$(/usr/local/x-ui/bin/xray-linux-amd64 uuid)
-        client_id3=$(/usr/local/x-ui/bin/xray-linux-amd64 uuid)
+        client_id=$("$xray_bin" uuid)
+        client_id2=$("$xray_bin" uuid)
+        client_id3=$("$xray_bin" uuid)
 	trojan_pass=$(gen_random_string 10)
         emoji_flag=$(LC_ALL=en_US.UTF-8 curl -s https://ipwho.is/ | jq -r '.flag.emoji')
        	sqlite3 $XUIDB <<EOF
@@ -902,24 +912,35 @@ config_after_install() {
             /usr/local/x-ui/x-ui migrate
 }
 
+resolve_latest_tag() {
+    local url tag
+    url=$(curl -sSLI -o /dev/null -w '%{url_effective}' --retry 3 --connect-timeout 15 --max-time 60 "https://github.com/MHSanaei/3x-ui/releases/latest" 2>/dev/null)
+    tag=${url##*/tag/}
+    if [[ "$tag" != "$url" && -n "$tag" && "$tag" != "latest" ]]; then
+        echo "$tag"
+        return 0
+    fi
+    tag=$(curl -Ls "https://api.github.com/repos/MHSanaei/3x-ui/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
+    if [[ -z "$tag" ]]; then
+        tag=$(curl -4 -Ls "https://api.github.com/repos/MHSanaei/3x-ui/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
+    fi
+    echo "$tag"
+}
+
 install_panel() {
 apt-get update && apt-get install -y -q wget curl tar tzdata
     cd /usr/local/
     
     # Download resources
     if [ $# == 0 ]; then
-        tag_version=$(curl -Ls "https://api.github.com/repos/MHSanaei/3x-ui/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
-        if [[ ! -n "$tag_version" ]]; then
-            echo -e "${yellow}Trying to fetch version with IPv4...${plain}"
-            tag_version=$(curl -4 -Ls "https://api.github.com/repos/MHSanaei/3x-ui/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
-            if [[ ! -n "$tag_version" ]]; then
-                echo -e "${red}Failed to fetch x-ui version, it may be due to GitHub API restrictions, please try it later${plain}"
-                exit 1
-            fi
+        tag_version=$(resolve_latest_tag)
+        if [[ -z "$tag_version" ]]; then
+            echo -e "${red}Failed to fetch x-ui version, it may be due to GitHub restrictions, please try it later${plain}"
+            exit 1
         fi
         echo -e "Got x-ui latest version: ${tag_version}, beginning the installation..."
-        wget -N -O /usr/local/x-ui-linux-$(arch).tar.gz https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz
-        if [[ $? -ne 0 ]]; then
+        wget -O /usr/local/x-ui-linux-$(arch).tar.gz "https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz"
+        if [[ $? -ne 0 || ! -s /usr/local/x-ui-linux-$(arch).tar.gz ]]; then
             echo -e "${red}Downloading x-ui failed, please be sure that your server can access GitHub ${plain}"
             exit 1
         fi
@@ -935,14 +956,15 @@ apt-get update && apt-get install -y -q wget curl tar tzdata
         
         url="https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz"
         echo -e "Beginning to install x-ui $1"
-        wget -N -O /usr/local/x-ui-linux-$(arch).tar.gz ${url}
-        if [[ $? -ne 0 ]]; then
+        wget -O /usr/local/x-ui-linux-$(arch).tar.gz "${url}"
+        if [[ $? -ne 0 || ! -s /usr/local/x-ui-linux-$(arch).tar.gz ]]; then
             echo -e "${red}Download x-ui $1 failed, please check if the version exists ${plain}"
             exit 1
         fi
     fi
-    wget -O /usr/bin/x-ui-temp https://raw.githubusercontent.com/MHSanaei/3x-ui/main/x-ui.sh
-    if [[ $? -ne 0 ]]; then
+    wget -O /usr/bin/x-ui-temp "https://raw.githubusercontent.com/MHSanaei/3x-ui/${tag_version}/x-ui.sh" \
+        || wget -O /usr/bin/x-ui-temp "https://raw.githubusercontent.com/MHSanaei/3x-ui/main/x-ui.sh"
+    if [[ $? -ne 0 || ! -s /usr/bin/x-ui-temp ]]; then
         echo -e "${red}Failed to download x-ui.sh${plain}"
         exit 1
     fi
@@ -958,27 +980,33 @@ apt-get update && apt-get install -y -q wget curl tar tzdata
     fi
     
     # Extract resources and set permissions
-    tar zxvf x-ui-linux-$(arch).tar.gz
+    if ! tar zxvf x-ui-linux-$(arch).tar.gz; then
+        rm x-ui-linux-$(arch).tar.gz -f
+        echo -e "${red}Failed to extract x-ui archive${plain}"
+        exit 1
+    fi
     rm x-ui-linux-$(arch).tar.gz -f
     
     cd x-ui
     chmod +x x-ui
-    chmod +x x-ui.sh
+    [[ -f x-ui.sh ]] && chmod +x x-ui.sh
     
     # Check the system's architecture and rename the file accordingly
     if [[ $(arch) == "armv5" || $(arch) == "armv6" || $(arch) == "armv7" ]]; then
-        mv bin/xray-linux-$(arch) bin/xray-linux-arm
-        chmod +x bin/xray-linux-arm
+        mv bin/xray-linux-$(arch) bin/xray-linux-arm32
+        chmod +x bin/xray-linux-arm32
+    elif [[ -f bin/xray-linux-$(arch) ]]; then
+        chmod +x bin/xray-linux-$(arch)
     fi
-    chmod +x x-ui bin/xray-linux-$(arch)
     
-    # Update x-ui cli and se set permission
+    # Update x-ui cli and set permission
     mv -f /usr/bin/x-ui-temp /usr/bin/x-ui
     chmod +x /usr/bin/x-ui
 	config_after_install
     
     if [[ $release == "alpine" ]]; then
-        wget --inet4-only -O /etc/init.d/x-ui https://raw.githubusercontent.com/MHSanaei/3x-ui/main/x-ui.rc
+        wget --inet4-only -O /etc/init.d/x-ui "https://raw.githubusercontent.com/MHSanaei/3x-ui/${tag_version}/x-ui.rc" \
+            || wget --inet4-only -O /etc/init.d/x-ui "https://raw.githubusercontent.com/MHSanaei/3x-ui/main/x-ui.rc"
         if [[ $? -ne 0 ]]; then
             echo -e "${red}Failed to download x-ui.rc${plain}"
             exit 1
@@ -987,7 +1015,18 @@ apt-get update && apt-get install -y -q wget curl tar tzdata
         rc-update add x-ui
         rc-service x-ui start
     else
-        cp -f x-ui.service.debian /etc/systemd/system/x-ui.service
+        if [[ -f x-ui.service ]]; then
+            cp -f x-ui.service /etc/systemd/system/x-ui.service
+        elif [[ -f x-ui.service.debian ]]; then
+            cp -f x-ui.service.debian /etc/systemd/system/x-ui.service
+        else
+            wget -O /etc/systemd/system/x-ui.service "https://raw.githubusercontent.com/MHSanaei/3x-ui/${tag_version}/x-ui.service.debian" \
+                || wget -O /etc/systemd/system/x-ui.service "https://raw.githubusercontent.com/MHSanaei/3x-ui/main/x-ui.service.debian"
+            if [[ $? -ne 0 || ! -s /etc/systemd/system/x-ui.service ]]; then
+                echo -e "${red}Failed to install x-ui.service${plain}"
+                exit 1
+            fi
+        fi
         systemctl daemon-reload
         systemctl enable x-ui
         systemctl start x-ui
